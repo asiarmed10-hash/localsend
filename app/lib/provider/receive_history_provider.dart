@@ -1,9 +1,18 @@
+import 'dart:async';
+
 import 'package:localsend_app/model/persistence/receive_history_entry.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_isolates/model/file_type.dart';
+import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
+final _logger = Logger('ReceiveHistory');
+
 const _maxHistoryEntries = 30;
+
+/// Saving rewrites the whole settings file synchronously on desktop,
+/// so it must not happen for every single file of a large transfer.
+const _persistInterval = Duration(seconds: 1);
 
 /// This provider stores the history of received files.
 /// It automatically saves the history to the device's storage.
@@ -13,11 +22,35 @@ final receiveHistoryProvider = ReduxProvider<ReceiveHistoryService, List<Receive
 
 class ReceiveHistoryService extends ReduxNotifier<List<ReceiveHistoryEntry>> {
   final PersistenceService _persistence;
+  Timer? _persistTimer;
+  bool _persistPending = false;
 
   ReceiveHistoryService(this._persistence);
 
   @override
   List<ReceiveHistoryEntry> init() => _persistence.getReceiveHistory();
+
+  /// Saves [entries] immediately if nothing has been saved within the last [_persistInterval].
+  /// Otherwise, the latest state is saved once the interval is over.
+  Future<void> _persistThrottled(List<ReceiveHistoryEntry> entries) async {
+    if (_persistTimer != null) {
+      _persistPending = true;
+      return;
+    }
+
+    _persistTimer = Timer(_persistInterval, () async {
+      _persistTimer = null;
+      if (_persistPending) {
+        _persistPending = false;
+        try {
+          await _persistThrottled(state);
+        } catch (e) {
+          _logger.warning('Could not save receive history', e);
+        }
+      }
+    });
+    await _persistence.setReceiveHistory(entries);
+  }
 }
 
 /// Adds a history entry.
@@ -64,7 +97,7 @@ class AddHistoryEntryAction extends AsyncReduxAction<ReceiveHistoryService, List
       ),
       ...state,
     ].take(_maxHistoryEntries).toList();
-    await notifier._persistence.setReceiveHistory(updated);
+    await notifier._persistThrottled(updated);
     return updated;
   }
 }

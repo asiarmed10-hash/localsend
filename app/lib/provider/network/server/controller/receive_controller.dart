@@ -396,12 +396,12 @@ class ReceiveController {
 
     _updateForegroundServiceProgress(session);
 
-    final statuses = server.ref.read(fileTransferProvider).getStatuses(session.sessionId);
-    if (allowedStates.contains(session.status) && statuses.isFinishedOrError) {
+    final transferNotifier = server.ref.read(fileTransferProvider);
+    if (allowedStates.contains(session.status) && transferNotifier.isFinishedOrError(session.sessionId)) {
       // The transfer is over, the process no longer needs to be kept alive for it.
       TransferNotification.stop(session.sessionId);
 
-      final hasError = statuses.any((status) => status == FileStatus.failed);
+      final hasError = transferNotifier.countStatus(sessionId: session.sessionId, status: FileStatus.failed) > 0;
       server.setState(
         (oldState) => oldState?.copyWith(
           session: oldState.session!.copyWith(
@@ -718,22 +718,24 @@ void _cancelBySender(ServerUtils server) {
 }
 
 extension on ReceiveSessionState {
+  /// WARNING: The files map is modified in-place!
+  /// Copying it for every received file is O(n) per file, which freezes the UI
+  /// when receiving many files. A new session instance is still returned,
+  /// so listeners of the server provider are notified as usual.
   ReceiveSessionState fileFinished({
     required String fileId,
     required String? path,
     required bool savedToGallery,
     required String? errorMessage,
   }) {
-    return copyWith(
-      files: {...files}
-        ..update(
-          fileId,
-          (file) => file.copyWith(
-            path: path,
-            savedToGallery: savedToGallery,
-            errorMessage: errorMessage,
-          ),
-        ),
+    files.update(
+      fileId,
+      (file) => file.copyWith(
+        path: path,
+        savedToGallery: savedToGallery,
+        errorMessage: errorMessage,
+      ),
     );
+    return copyWith();
   }
 }

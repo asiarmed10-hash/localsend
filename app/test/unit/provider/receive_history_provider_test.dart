@@ -45,6 +45,36 @@ void main() {
     verify(persistenceService.setReceiveHistory([entry]));
   });
 
+  test('Should not save every entry of a large transfer separately', () async {
+    final service = ReduxNotifier.test(
+      redux: ReceiveHistoryService(persistenceService),
+    );
+
+    for (var i = 0; i < 100; i++) {
+      final entry = _createEntry('$i');
+      await service.dispatchAsync(
+        AddHistoryEntryAction(
+          entryId: entry.id,
+          fileName: entry.fileName,
+          fileType: entry.fileType,
+          path: entry.path,
+          savedToGallery: entry.savedToGallery,
+          isMessage: entry.isMessage,
+          fileSize: entry.fileSize,
+          senderAlias: entry.senderAlias,
+          timestamp: entry.timestamp,
+        ),
+      );
+    }
+
+    expect(service.state.first, _createEntry('99'));
+    verify(persistenceService.setReceiveHistory(any)).called(1);
+
+    // the latest state is saved after the interval
+    await Future.delayed(const Duration(milliseconds: 1500));
+    verify(persistenceService.setReceiveHistory(List.generate(30, (i) => _createEntry('${99 - i}')))).called(1);
+  });
+
   test('Should not add an entry if disabled', () async {
     when(persistenceService.isSaveToHistory()).thenReturn(false);
 

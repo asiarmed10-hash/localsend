@@ -35,6 +35,11 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 /// Extra space needed below the file list while the progress details are expanded.
 const _advancedProgressPanelExtraPadding = 100.0;
 
+/// Summing up the progress of all files is O(n) and the page is rebuilt on every frame during a transfer,
+/// so transfers having more files than this only refresh the total every [_totalProgressInterval] milliseconds.
+const _totalProgressThrottleThreshold = 1000;
+const _totalProgressInterval = 250;
+
 class ProgressPage extends StatefulWidget {
   final bool showAppBar;
   final bool closeSessionOnClose;
@@ -52,6 +57,8 @@ class ProgressPage extends StatefulWidget {
 
 class _ProgressPageState extends State<ProgressPage> with Refena {
   int _totalBytes = double.maxFinite.toInt();
+  int _currBytes = 0;
+  int _lastCurrBytesUpdate = 0; // millis since epoch
   int _lastRemainingTimeUpdate = 0; // millis since epoch
   String? _remainingTime;
   List<FileDto> _files = []; // also contains declined files (files without token)
@@ -191,13 +198,22 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
     }
   }
 
+  int _getCurrBytes(FileTransferNotifier transferNotifier, SessionStatus status) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final throttle = status == SessionStatus.sending && _files.length > _totalProgressThrottleThreshold;
+    if (!throttle || now - _lastCurrBytesUpdate >= _totalProgressInterval) {
+      _lastCurrBytesUpdate = now;
+      _currBytes = _files.fold<int>(
+        0,
+        (prev, curr) => prev + ((transferNotifier.getProgress(sessionId: widget.sessionId, fileId: curr.id) * curr.size).round()),
+      );
+    }
+    return _currBytes;
+  }
+
   @override
   Widget build(BuildContext context) {
     final transferNotifier = ref.watch(fileTransferProvider);
-    final currBytes = _files.fold<int>(
-      0,
-      (prev, curr) => prev + ((transferNotifier.getProgress(sessionId: widget.sessionId, fileId: curr.id) * curr.size).round()),
-    );
 
     // No select: comparing the selected session runs the dart_mappable deep equality
     // over the whole files map on every state change.
@@ -225,6 +241,7 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
     }
 
     final status = commonSessionState.status;
+    final currBytes = _getCurrBytes(transferNotifier, status);
 
     if (status == SessionStatus.sending) {
       // ignore: discarded_futures
@@ -247,7 +264,7 @@ class _ProgressPageState extends State<ProgressPage> with Refena {
       }
     }
 
-    final finishedCount = transferNotifier.getStatuses(widget.sessionId).where((s) => s == FileStatus.finished).length;
+    final finishedCount = transferNotifier.countStatus(sessionId: widget.sessionId, status: FileStatus.finished);
 
     return PopScope(
       onPopInvokedWithResult: (didPop, result) {

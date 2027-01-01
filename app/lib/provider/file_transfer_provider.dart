@@ -19,22 +19,41 @@ class FileTransfer {
 class FileTransferNotifier extends ChangeNotifier {
   final _sessionMap = <String, Map<String, FileTransfer>>{}; // session id -> (file id -> live transfer state)
 
+  /// session id -> number of files per status (indexed by [FileStatus.index]).
+  /// Kept in sync with [_sessionMap], so that per-file events do not need to walk all files of the session.
+  final _statusCounts = <String, List<int>>{};
+
+  void _setStatus(String sessionId, String fileId, FileStatus status) {
+    final files = _sessionMap.putIfAbsent(sessionId, () => {});
+    final counts = _statusCounts.putIfAbsent(sessionId, () => List.filled(FileStatus.values.length, 0));
+    final file = files[fileId];
+    if (file == null) {
+      files[fileId] = FileTransfer(status);
+    } else {
+      counts[file.status.index]--;
+      file.status = status;
+    }
+    counts[status.index]++;
+  }
+
   void setStatus({required String sessionId, required String fileId, required FileStatus status}) {
-    _sessionMap.putIfAbsent(sessionId, () => {}).putIfAbsent(fileId, () => FileTransfer(status)).status = status;
+    _setStatus(sessionId, fileId, status);
     notifyListeners();
   }
 
   /// Sets the status of multiple files at once, notifying listeners only once.
   void setStatuses({required String sessionId, required Map<String, FileStatus> statuses}) {
-    final files = _sessionMap.putIfAbsent(sessionId, () => {});
     for (final entry in statuses.entries) {
-      files.putIfAbsent(entry.key, () => FileTransfer(entry.value)).status = entry.value;
+      _setStatus(sessionId, entry.key, entry.value);
     }
     notifyListeners();
   }
 
   void setProgress({required String sessionId, required String fileId, required double progress}) {
-    _sessionMap.putIfAbsent(sessionId, () => {}).putIfAbsent(fileId, () => FileTransfer(FileStatus.queue)).progress = progress;
+    if (_sessionMap[sessionId]?[fileId] == null) {
+      _setStatus(sessionId, fileId, FileStatus.queue);
+    }
+    _sessionMap[sessionId]![fileId]!.progress = progress;
     notifyListeners();
   }
 
@@ -46,17 +65,30 @@ class FileTransferNotifier extends ChangeNotifier {
     return _sessionMap[sessionId]?.values.map((file) => file.status) ?? const [];
   }
 
+  /// The number of files having the given [status], in O(1).
+  int countStatus({required String sessionId, required FileStatus status}) {
+    return _statusCounts[sessionId]?[status.index] ?? 0;
+  }
+
+  /// Same as `getStatuses(sessionId).isFinishedOrError`, but in O(1).
+  /// An unknown session also counts as finished.
+  bool isFinishedOrError(String sessionId) {
+    return countStatus(sessionId: sessionId, status: FileStatus.queue) == 0 && countStatus(sessionId: sessionId, status: FileStatus.sending) == 0;
+  }
+
   double getProgress({required String sessionId, required String fileId}) {
     return _sessionMap[sessionId]?[fileId]?.progress ?? 0.0;
   }
 
   void removeSession(String sessionId) {
     _sessionMap.remove(sessionId);
+    _statusCounts.remove(sessionId);
     notifyListeners();
   }
 
   void removeAllSessions() {
     _sessionMap.clear();
+    _statusCounts.clear();
     notifyListeners();
   }
 
